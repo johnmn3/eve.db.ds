@@ -1,7 +1,10 @@
 (ns ^:no-doc eve.db.ds.impl.entity
   (:refer-clojure :exclude [keys get])
   (:require [#?(:cljs cljs.core :default clojure.core) :as c]
-    [eve.db.ds.db :as db]))
+    [eve.db.ds.db :as db]
+    ;; the host's identity hash (eve's process adapter: dart:core
+    ;; identityHashCode on ClojureDart, the object hash on cherry/node)
+    [eve.process :as proc]))
 
 (declare entity ->Entity equiv-entity lookup-entity touch hash-entity)
 
@@ -56,7 +59,47 @@
        (this-as this this))))
 
 (deftype Entity [db eid touched cache handle]
-  #?@(:cljs
+  #?@(:cljd
+      [;; ClojureDart: the :cljs arm's vocabulary (cljd.core has the same
+       ;; protocol names), except toString prints the touched map
+       ;; directly — there is no IPrintWithWriter in cljd.core, and
+       ;; (pr-str this) would recurse into toString.
+       Object
+       (toString [this]
+         (pr-str (assoc @cache :db/id eid)))
+
+       IEquiv
+       (-equiv [this o] (equiv-entity this o))
+
+       IHash
+       (-hash [this]
+         (hash-entity this))
+
+       ISeqable
+       (-seq [this]
+         (touch this)
+         (seq @cache))
+
+       ICounted
+       (-count [this]
+         (touch this)
+         (count @cache))
+
+       ILookup
+       (-lookup [this attr]           (lookup-entity this attr nil))
+       (-lookup [this attr not-found] (lookup-entity this attr not-found))
+
+       IAssociative
+       (-contains-key? [this k]
+         (not= ::nf (lookup-entity this k ::nf)))
+
+       IFn
+       (-invoke [this k]
+         (lookup-entity this k))
+       (-invoke [this k not-found]
+         (lookup-entity this k not-found))]
+
+      :cljs
       [Object
        (toString [this]
          (pr-str* this))
@@ -197,7 +240,7 @@
   (db/combine-hashes
     (hash (.-eid e))
     ;; The handle's identity when present (region-free); else the DB version hash.
-    (if-some [h (.-handle e)] (hash [(#?(:clj System/identityHashCode :cljs goog/getUid) (:atom h)) (:tx h)]) (db/entity-db-hash (.-db e)))))
+    (if-some [h (.-handle e)] (hash [(#?(:cljd proc/identity-hash :clj System/identityHashCode :cherry proc/identity-hash :cljs goog/getUid :default proc/identity-hash) (:atom h)) (:tx h)]) (db/entity-db-hash (.-db e)))))
 
 (defn- lookup-entity
   ([this attr] (lookup-entity this attr nil))
